@@ -7,6 +7,13 @@ import {
   buildPendingPayload,
   type PlayerPayload,
 } from "../services/playerStore";
+import { getActiveRef } from "../services/identity/identityStore";
+
+// The internal surrogate id range starts here (migration 004_player_identity.sql) and was
+// deliberately chosen above fd.org's (~5-6 digit) and ESPN's (~6 digit) id spaces, so this
+// threshold cleanly distinguishes "legacy fd.org id" from "internal identity id" with no
+// ambiguity — see the plan's own design note for this exact rule.
+const SURROGATE_ID_THRESHOLD = 10_000_000;
 
 const router = Router();
 
@@ -60,8 +67,19 @@ async function teamIsLive(teamId: number | null | undefined): Promise<boolean> {
 
 router.get("/:id", async (req, res) => {
   try {
-    const id = parseInt(req.params.id, 10);
+    let id = parseInt(req.params.id, 10);
     if (!id || isNaN(id)) return res.status(400).json({ error: "Invalid player id" });
+
+    // Phase E, Part 1: a surrogate internal id resolves to its fd.org ref, then proceeds
+    // through the exact same path below as an ordinary fd.org id. No fd.org ref (identity
+    // doesn't exist, or only has refs to other sources — e.g. a TM-only id:0 player) means
+    // there's nothing this route can serve for it yet.
+    if (id >= SURROGATE_ID_THRESHOLD) {
+      const ref = await getActiveRef(id, "fdorg");
+      const resolvedId = ref?.external_id ? parseInt(ref.external_id, 10) : NaN;
+      if (!ref || isNaN(resolvedId)) return res.status(404).json({ error: "Player not found" });
+      id = resolvedId;
+    }
     const competition = (req.query.competition as string) || "PL";
 
     // Career data is stable within a session — let the Vercel CDN hold it briefly.
