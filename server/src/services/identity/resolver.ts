@@ -60,6 +60,7 @@ export async function resolvePlayerIdentity(
       dob: anchor.dob ?? null,
       nationality: anchor.nationality ?? null,
       position: anchor.position ?? null,
+      club: anchor.club ?? null,
       primarySource,
     });
     await upsertRef({

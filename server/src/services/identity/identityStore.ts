@@ -19,6 +19,7 @@ export interface PlayerIdentity {
   dob: string | null;
   nationality: string | null;
   position: string | null;
+  club: string | null;
   primary_source: IdentitySource;
   created_at: string;
   updated_at: string;
@@ -58,6 +59,7 @@ export async function createIdentity(fields: {
   dob?: string | null;
   nationality?: string | null;
   position?: string | null;
+  club?: string | null;
   primarySource: IdentitySource;
 }): Promise<PlayerIdentity> {
   const { data, error } = await getClient()
@@ -67,6 +69,7 @@ export async function createIdentity(fields: {
       dob: fields.dob ?? null,
       nationality: fields.nationality ?? null,
       position: fields.position ?? null,
+      club: fields.club ?? null,
       primary_source: fields.primarySource,
     })
     .select()

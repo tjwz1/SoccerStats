@@ -14,6 +14,7 @@ import { fetchWorldFootballCareer, type WfCareerRow } from "./worldFootball";
 import { fetchSofaScoreCareer } from "./sofaScoreCareer";
 import type { CandidateAnchor } from "./identity/nameMatch";
 import { getIdentityMode, resolvePlayerIdentity } from "./identity/resolver";
+import { getIdentity, type PlayerSourceRef } from "./identity/identityStore";
 import type { ClubTrophy as TmClubTrophy, KnockoutStatus } from "./wikiStats";
 import type { Trophy } from "../db/wikiTrophyCache";
 import {
@@ -2417,8 +2418,11 @@ export async function getTeamLineup(teamId: string, competitionCode?: string) {
   // Squad supplement: add players missing from fd.org via web scrapers.
   // International comps → Wikipedia tournament squads (complete 26-man rosters).
   // Club comps → Transfermarkt /kader/ page (comprehensive for all leagues).
-  // Supplemented players get id=0 — visible in squad view but non-interactive.
-  type SupplementPlayer = { id: 0; name: string; position: string; dateOfBirth: string };
+  // Supplemented players get id=0 by default — visible in squad view but non-interactive —
+  // unless a TM id is available (club comps only; Wikipedia-sourced WC/EC players have no TM
+  // id to anchor on), in which case Phase E Part 2 resolves a surrogate identity below so
+  // they become a real, clickable (if data-thin) profile instead.
+  type SupplementPlayer = { id: 0; name: string; position: string; dateOfBirth: string; tmId?: number };
   const supplementPlayers: SupplementPlayer[] = [];
 
   function buildExistingNorms(): Set<string> {
@@ -2429,7 +2433,7 @@ export async function getTeamLineup(teamId: string, competitionCode?: string) {
   }
 
   function addMissing(
-    candidates: Array<{ name: string; position: string; dateOfBirth?: string }>,
+    candidates: Array<{ name: string; position: string; dateOfBirth?: string; tmId?: number }>,
     existingNorms: Set<string>,
     source: string
   ) {
@@ -2438,7 +2442,7 @@ export async function getTeamLineup(teamId: string, competitionCode?: string) {
       const wpNorm = normPlayerName(wp.name);
       const alreadyPresent = Array.from(existingNorms).some((en) => playerNamesMatch(en, wpNorm));
       if (alreadyPresent) continue;
-      supplementPlayers.push({ id: 0, name: wp.name, position: wp.position, dateOfBirth: wp.dateOfBirth ?? "" });
+      supplementPlayers.push({ id: 0, name: wp.name, position: wp.position, dateOfBirth: wp.dateOfBirth ?? "", tmId: wp.tmId });
       existingNorms.add(wpNorm);
       added++;
     }
@@ -2481,11 +2485,22 @@ export async function getTeamLineup(teamId: string, competitionCode?: string) {
     }));
     const tmXi = selectXI(fakeSquad, {}, new Map(), new Map());
     if (tmXi.length >= 11) {
+      const tmStarterByName = new Map(supplementPlayers.map((p) => [p.name, p]));
       const tmStarterNames = new Set(tmXi.map((x) => x.player.name));
       const remaining = supplementPlayers.filter((p) => !tmStarterNames.has(p.name));
       supplementPlayers.splice(0, supplementPlayers.length, ...remaining);
-      // Reset each starter's id back to 0 (non-interactive) before using
-      xi = tmXi.map((x) => ({ ...x, player: { ...x.player, id: 0 } }));
+      // Resolve a real surrogate id for starters with a TM id (Phase E Part 2); id=0
+      // (non-interactive) only for the rare case a TM-sourced starter has none.
+      xi = await Promise.all(tmXi.map(async (x) => {
+        const sp = tmStarterByName.get(x.player.name);
+        const id = sp?.tmId != null && getIdentityMode() !== "off"
+          ? await resolvePlayerIdentity(
+              { name: x.player.name, dob: null, club: data.name, nationality: null, position: x.player.position },
+              "transfermarkt", String(sp.tmId)
+            ).catch(() => 0)
+          : 0;
+        return { ...x, player: { ...x.player, id } };
+      }));
       console.log(`[lineup] TM XI fallback for ${data.name}: ${tmXi.length} starters`);
     }
   }
@@ -2550,6 +2565,21 @@ export async function getTeamLineup(teamId: string, competitionCode?: string) {
     };
   }
 
+  // Phase E Part 2: resolve a real surrogate id for supplement players with a TM id,
+  // instead of the sentinel id=0 — makes them clickable to a TM-data-only profile.
+  // Wikipedia-sourced WC/EC supplements have no TM id and stay id=0 (unchanged).
+  const resolvedSupplementPlayers = await Promise.all(
+    supplementPlayers.map(async (p) => {
+      const id = p.tmId != null && getIdentityMode() !== "off"
+        ? await resolvePlayerIdentity(
+            { name: p.name, dob: null, club: data.name, nationality: null, position: p.position },
+            "transfermarkt", String(p.tmId)
+          ).catch(() => 0)
+        : 0;
+      return { ...p, id };
+    })
+  );
+
   return {
     competitionCode: compCode ?? null,
     formation: formationString(xi),
@@ -2569,11 +2599,11 @@ export async function getTeamLineup(teamId: string, competitionCode?: string) {
     })),
     bench: [
       ...bench.map(mapBenchPlayer),
-      // Supplemented players (id=0): from Wikipedia or TM, appear in squad view only
-      ...supplementPlayers.map((p) => {
+      // Supplemented players: from Wikipedia or TM, appear in squad view only.
+      ...resolvedSupplementPlayers.map((p) => {
         const role = getRole(p.position) ?? "CM";
         return {
-          id: 0,
+          id: p.id,
           name: p.name,
           position: broadPosition(role),
           role,
@@ -2753,6 +2783,56 @@ function mergePlayerTrophies(wikiTrophies: Trophy[], tmTrophies: TmClubTrophy[])
   }
 
   return result;
+}
+
+// Phase E Part 2: assembles a profile for a player who has no fd.org data at all — a
+// Transfermarkt-supplemented squad player (fd.org's current listing doesn't include them,
+// e.g. injured/loaned out). Necessarily thinner than getPlayer()'s fd.org-anchored profile:
+// no DOB, nationality, or photo exist anywhere in this codebase for a TM-only player — only
+// name, position (both stored on player_identity at resolve time) and whatever TM's
+// current-season stats + honours scrapes return. Matches getPlayer()'s return shape so
+// playerStore.ts's existing saveProfile/getStoredProfile cache path works unchanged.
+export async function getTmOnlyPlayerProfile(internalId: number, tmRef: PlayerSourceRef) {
+  const identity = await getIdentity(internalId);
+  const name = identity?.display_name ?? tmRef.external_name ?? "Unknown";
+  const tmId = tmRef.external_id ? parseInt(tmRef.external_id, 10) : undefined;
+
+  const [tmCareer, tmTrophies] = await Promise.all([
+    identity?.club
+      ? scrapeTransfermarktPlayerStats(name, identity.club, tmId).catch(() => [] as TmCareerRow[])
+      : Promise.resolve([] as TmCareerRow[]),
+    scrapeTransfermarktPlayerHonours(name, tmId).catch(() => [] as TmClubTrophy[]),
+  ]);
+
+  const career = tmCareer.map((r) => ({
+    season: r.season, team: r.team, competition: r.competition,
+    appearances: r.appearances, goals: r.goals, assists: r.assists,
+  }));
+  const totals = career.reduce(
+    (acc, r) => ({ appearances: acc.appearances + r.appearances, goals: acc.goals + r.goals, assists: acc.assists + r.assists }),
+    { appearances: 0, goals: 0, assists: 0 }
+  );
+  const currentSeasonStr = `${getCurrentSeason()}/${String(getCurrentSeason() + 1).slice(2)}`;
+  const currentSeasonRow = career.find((r) => r.season === currentSeasonStr);
+
+  return {
+    id: internalId,
+    name,
+    photo: null,
+    nationality: identity?.nationality ?? "",
+    dateOfBirth: identity?.dob ?? "",
+    position: identity?.position ?? "",
+    competition: "",
+    currentSeason: {
+      appearances: currentSeasonRow?.appearances ?? 0,
+      goals: currentSeasonRow?.goals ?? 0,
+      assists: currentSeasonRow?.assists ?? 0,
+      minutesPlayed: 0,
+    },
+    career,
+    totals,
+    trophies: mergePlayerTrophies([], tmTrophies),
+  };
 }
 
 export async function getPlayer(playerId: string, competitionCode = "PL") {

@@ -572,6 +572,8 @@ export async function scrapeTransfermarktPlayerHonours(playerName: string, playe
 export interface TmSquadPlayer {
   name: string;
   position: string; // fd.org-style position string or generic fallback
+  tmId: number;
+  tmSlug: string;
 }
 
 // Map TM full-text position labels (as they appear on the /kader/ page) to the
@@ -627,7 +629,8 @@ function parseTmSquadHtml(html: string): TmSquadPlayer[] {
     if (!anchor.length) return;
 
     const href = anchor.attr("href") ?? "";
-    if (!PLAYER_HREF.test(href)) return;
+    const hrefMatch = href.match(PLAYER_HREF);
+    if (!hrefMatch) return;
 
     const name = anchor.text().trim();
     if (!name || name.length < 2 || seen.has(name)) return;
@@ -638,7 +641,12 @@ function parseTmSquadHtml(html: string): TmSquadPlayer[] {
     const posCell = $(tr).find("td.posrela");
     const posText = posCell.find("td").last().text().trim() || posCell.text().trim();
 
-    players.push({ name, position: mapTmPosition(posText) || "Midfield" });
+    players.push({
+      name,
+      position: mapTmPosition(posText) || "Midfield",
+      tmSlug: hrefMatch[1],
+      tmId: parseInt(hrefMatch[2], 10),
+    });
   });
 
   return players;

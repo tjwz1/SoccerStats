@@ -4,6 +4,7 @@ import { getLiveMatches } from "../services/footballApi";
 import {
   getStoredProfile,
   refreshPlayerProfile,
+  refreshTmOnlyProfile,
   buildPendingPayload,
   type PlayerPayload,
 } from "../services/playerStore";
@@ -71,14 +72,22 @@ router.get("/:id", async (req, res) => {
     if (!id || isNaN(id)) return res.status(400).json({ error: "Invalid player id" });
 
     // Phase E, Part 1: a surrogate internal id resolves to its fd.org ref, then proceeds
-    // through the exact same path below as an ordinary fd.org id. No fd.org ref (identity
-    // doesn't exist, or only has refs to other sources — e.g. a TM-only id:0 player) means
+    // through the exact same path below as an ordinary fd.org id.
+    // Phase E, Part 2: no fd.org ref (e.g. a Transfermarkt-only supplemented player fd.org's
+    // current squad listing doesn't include) falls back to a TM-data-only profile, served
+    // and cached separately from the fd-id-based path below. No ref of either kind means
     // there's nothing this route can serve for it yet.
     if (id >= SURROGATE_ID_THRESHOLD) {
-      const ref = await getActiveRef(id, "fdorg");
-      const resolvedId = ref?.external_id ? parseInt(ref.external_id, 10) : NaN;
-      if (!ref || isNaN(resolvedId)) return res.status(404).json({ error: "Player not found" });
-      id = resolvedId;
+      const fdRef = await getActiveRef(id, "fdorg");
+      const resolvedId = fdRef?.external_id ? parseInt(fdRef.external_id, 10) : NaN;
+      if (fdRef && !isNaN(resolvedId)) {
+        id = resolvedId;
+      } else {
+        const tmRef = await getActiveRef(id, "transfermarkt");
+        if (!tmRef) return res.status(404).json({ error: "Player not found" });
+        const data = await refreshTmOnlyProfile(id, tmRef);
+        return res.json(data ?? buildPendingPayload(id));
+      }
     }
     const competition = (req.query.competition as string) || "PL";
 

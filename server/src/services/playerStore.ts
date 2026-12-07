@@ -1,6 +1,7 @@
 import { getClient } from "../db/supabase";
 import { getAnyCached } from "../db/apiCache";
-import { getPlayer } from "./footballApi";
+import { getPlayer, getTmOnlyPlayerProfile } from "./footballApi";
+import type { PlayerSourceRef } from "./identity/identityStore";
 
 // Assembled player payload as returned by getPlayer(). getPlayer is intentionally left
 // untouched (it owns all the scraper/API retrieval logic) — this module is a persistence
@@ -227,5 +228,30 @@ export function refreshPlayerProfile(
   })();
 
   inflight.set(id, run);
+  return run;
+}
+
+// Phase E Part 2: same caching shape as refreshPlayerProfile, but for a surrogate id with
+// no fd.org ref — assembles from Transfermarkt data alone instead of calling getPlayer().
+// Shares the same inflight dedup map (keys never collide: fd.org ids are ~5-6 digits,
+// surrogate ids start at 10,000,000).
+export function refreshTmOnlyProfile(internalId: number, tmRef: PlayerSourceRef): Promise<PlayerPayload | null> {
+  const existing = inflight.get(internalId);
+  if (existing) return existing;
+
+  const run = (async () => {
+    try {
+      const data = await getTmOnlyPlayerProfile(internalId, tmRef);
+      if (data) await saveProfile(internalId, "", data, null);
+      return data ?? null;
+    } catch (e) {
+      console.error(`[playerStore] TM-only refresh failed for ${internalId}:`, (e as Error).message);
+      return null;
+    } finally {
+      inflight.delete(internalId);
+    }
+  })();
+
+  inflight.set(internalId, run);
   return run;
 }
