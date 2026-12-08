@@ -89,7 +89,7 @@ Also fixed a related gap surfaced by this: the local smoke-test hook (`.claude/s
 
 ---
 
-### Internal player-id layer with confidence-ranked source matching (Phase E Part 2 complete 2026-12-07)
+### Internal player-id layer with confidence-ranked source matching (Phase F Part A complete 2026-12-08)
 
 **Current state (analysed 2026-09-18):** the fd.org person id is the anchor and PK everywhere; every other source (SofaScore, Transfermarkt, TheSportsDB, FPL, Wikipedia, worldfootball, ESPN) is resolved by name search plus a per-source heuristic ladder with no confidence score. Known consequences: SofaScore falls back to the first search result unconditionally and caches it 30 days; `players.tm_ref` is pinned forever without recording how it matched; photos are keyed by raw name and ESPN match stats by bare surname (namesakes collide); ESPN athlete ids leak into the fd.org id field; TM-only squad players (`id: 0`) can never acquire data; nine near-duplicate name normalisers exist and none handles Jr/II suffixes or non-Latin names.
 
@@ -125,7 +125,13 @@ Also fixed a related gap surfaced by this: the local smoke-test hook (`.claude/s
 
 Verified: `tsc`/unit tests clean, byte-identical response for an unaffected fd.org-backed player, the new route branch tested end-to-end with a synthetic TM-only identity (200 with correct shape; a surrogate id with no ref at all still 404s cleanly), idempotent cleanup confirmed, e2e `-m squad/player` (25 passed, 17 skipped, 0 failed).
 
-**When to pick up:** Phase F (ESPN identity anchoring — Part A: squad/roster players resolve via the already-present but unused `espnAthleteId` crosswalk field; Part B: match-lineup/assist-merge id leakage, a harder, separate problem, explicitly deferred further) is next whenever there's appetite. Full plan: `C:\Users\tjzha\.claude\plans\purring-sparking-teacup.md` (top section).
+**Phase F Part A results (2026-12-08):** ESPN-league (MLS, Liga MX, Scottish Premiership, Liga Argentina, J1 League, Süper Lig) squad/roster players now resolve to a real surrogate identity instead of the sentinel `id: 0`, making them clickable — same shape as Phase E Part 2 did for Transfermarkt-supplemented players, reusing the `espnAthleteId` crosswalk field that was already being passed through specifically "for a future identity-crosswalk to consume" (`footballApi.ts`'s own code comment, written before this phase). The roster endpoint is the only ESPN source with enough fields (name, DOB, nationality, position) to build a usable anchor, so the resulting profile is richer than Part 2's TM-only case (real bio fields, not just name/position). `routes/players.ts`'s surrogate-id branch gains a third fallback (after `fdorg`, after `transfermarkt`) for an `"espn"` ref.
+
+**Deliberately scoped:** career/trophies are empty for this pass. Populating current-season stats needs `getTopScorers`'/`getEspnAssistLeaders`' id-stripping changed too — but those feed the separate stat-leaders sidebar, a wider-blast-radius change explicitly left as its own follow-on per the approved plan rather than bundled in here.
+
+Verified: all 30 Atlanta United MLS roster players resolved to real surrogate ids (zero remaining at `id: 0`), `GET /api/players/:id` returns 200 with correct bio fields for a resolved player, idempotency confirmed (same id on a second squad fetch, no duplicate ref row), the existing fd.org-backed byte-identical path unaffected, e2e `-m squad/player` (33 passed, 9 skipped, 0 failed).
+
+**When to pick up:** Phase F Part B (match-lineup/assist-merge id leakage — `espnPlayerToLineupPlayer`/`mergeEspnAssists` in `teams.ts`, a harder problem since that data path has no athlete id or bio fields to work with at all today) is the one remaining known piece of the identity layer project. Full plan: `C:\Users\tjzha\.claude\plans\purring-sparking-teacup.md` (top section).
 
 ---
 
