@@ -1,6 +1,6 @@
 import { getClient } from "../db/supabase";
 import { getAnyCached } from "../db/apiCache";
-import { getPlayer, getTmOnlyPlayerProfile } from "./footballApi";
+import { getPlayer, getTmOnlyPlayerProfile, getEspnOnlyPlayerProfile } from "./footballApi";
 import type { PlayerSourceRef } from "./identity/identityStore";
 
 // Assembled player payload as returned by getPlayer(). getPlayer is intentionally left
@@ -246,6 +246,29 @@ export function refreshTmOnlyProfile(internalId: number, tmRef: PlayerSourceRef)
       return data ?? null;
     } catch (e) {
       console.error(`[playerStore] TM-only refresh failed for ${internalId}:`, (e as Error).message);
+      return null;
+    } finally {
+      inflight.delete(internalId);
+    }
+  })();
+
+  inflight.set(internalId, run);
+  return run;
+}
+
+// Phase F Part A: same shape as refreshTmOnlyProfile, for a surrogate id whose only ref is
+// to an ESPN roster entry.
+export function refreshEspnOnlyProfile(internalId: number, espnRef: PlayerSourceRef): Promise<PlayerPayload | null> {
+  const existing = inflight.get(internalId);
+  if (existing) return existing;
+
+  const run = (async () => {
+    try {
+      const data = await getEspnOnlyPlayerProfile(internalId, espnRef);
+      if (data) await saveProfile(internalId, "", data, null);
+      return data ?? null;
+    } catch (e) {
+      console.error(`[playerStore] ESPN-only refresh failed for ${internalId}:`, (e as Error).message);
       return null;
     } finally {
       inflight.delete(internalId);

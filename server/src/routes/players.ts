@@ -5,6 +5,7 @@ import {
   getStoredProfile,
   refreshPlayerProfile,
   refreshTmOnlyProfile,
+  refreshEspnOnlyProfile,
   buildPendingPayload,
   type PlayerPayload,
 } from "../services/playerStore";
@@ -73,10 +74,9 @@ router.get("/:id", async (req, res) => {
 
     // Phase E, Part 1: a surrogate internal id resolves to its fd.org ref, then proceeds
     // through the exact same path below as an ordinary fd.org id.
-    // Phase E, Part 2: no fd.org ref (e.g. a Transfermarkt-only supplemented player fd.org's
-    // current squad listing doesn't include) falls back to a TM-data-only profile, served
-    // and cached separately from the fd-id-based path below. No ref of either kind means
-    // there's nothing this route can serve for it yet.
+    // Phase E, Part 2 / Phase F, Part A: no fd.org ref falls back to a Transfermarkt-only or
+    // ESPN-only profile (each served and cached separately from the fd-id-based path below).
+    // No ref of any kind means there's nothing this route can serve for it yet.
     if (id >= SURROGATE_ID_THRESHOLD) {
       const fdRef = await getActiveRef(id, "fdorg");
       const resolvedId = fdRef?.external_id ? parseInt(fdRef.external_id, 10) : NaN;
@@ -84,9 +84,16 @@ router.get("/:id", async (req, res) => {
         id = resolvedId;
       } else {
         const tmRef = await getActiveRef(id, "transfermarkt");
-        if (!tmRef) return res.status(404).json({ error: "Player not found" });
-        const data = await refreshTmOnlyProfile(id, tmRef);
-        return res.json(data ?? buildPendingPayload(id));
+        if (tmRef) {
+          const data = await refreshTmOnlyProfile(id, tmRef);
+          return res.json(data ?? buildPendingPayload(id));
+        }
+        const espnRef = await getActiveRef(id, "espn");
+        if (espnRef) {
+          const data = await refreshEspnOnlyProfile(id, espnRef);
+          return res.json(data ?? buildPendingPayload(id));
+        }
+        return res.status(404).json({ error: "Player not found" });
       }
     }
     const competition = (req.query.competition as string) || "PL";

@@ -2543,14 +2543,24 @@ export async function getTeamLineup(teamId: string, competitionCode?: string) {
 
   // ESPN athlete ids and fd.org person ids are different, unrelated numbering spaces that
   // can coincidentally collide (confirmed live: an ESPN id landed on an unrelated real
-  // fd.org player's profile). The client/player route treats any numeric id as an fd.org
-  // id, so an ESPN-sourced id must never be exposed as `id` — same "no real id" convention
-  // already used for Transfermarkt-supplemented players (id: 0, non-clickable client-side).
-  // espnAthleteId is kept alongside for a future identity-crosswalk to consume.
-  function mapBenchPlayer(p: any) {
+  // fd.org player's profile). Phase F Part A: resolve a real surrogate id via the identity
+  // layer (the roster anchor has name/DOB/nationality/position — enough to build a usable
+  // CandidateAnchor, unlike the match-lineup ESPN path) instead of the old sentinel id: 0.
+  // espnAthleteId is kept alongside too — other callers (scorers/assists leaderboards)
+  // still key off it directly.
+  async function resolveEspnId(p: any): Promise<number> {
+    if (!isEspnComp) return p.id;
+    if (getIdentityMode() === "off") return 0;
+    return resolvePlayerIdentity(
+      { name: p.name, dob: p.dateOfBirth ?? null, club: data.name, nationality: p.nationality ?? null, position: p.position },
+      "espn", String(p.id)
+    ).catch(() => 0);
+  }
+
+  async function mapBenchPlayer(p: any) {
     const role = getRole(p.position) ?? "CM";
     return {
-      id: isEspnComp ? 0 : p.id,
+      id: await resolveEspnId(p),
       ...(isEspnComp ? { espnAthleteId: p.id } : {}),
       name: p.name,
       position: broadPosition(role),
@@ -2580,25 +2590,28 @@ export async function getTeamLineup(teamId: string, competitionCode?: string) {
     })
   );
 
+  const resolvedStarters = await Promise.all(xi.map(async ({ player: p, role }) => ({
+    id: await resolveEspnId(p),
+    ...(isEspnComp ? { espnAthleteId: p.id } : {}),
+    name: p.name,
+    position: broadPosition(role),
+    role,
+    nationality: p.nationality ?? "",
+    dateOfBirth: p.dateOfBirth ?? "",
+    shirtNumber: p.shirtNumber ?? null,
+    photo: photos[p.id] ?? null,
+    appearances: appearances.get(p.id) ?? 0,
+    goals: goalStats.get(p.id)?.goals ?? 0,
+    assists: goalStats.get(p.id)?.assists ?? 0,
+  })));
+  const resolvedBench = await Promise.all(bench.map(mapBenchPlayer));
+
   return {
     competitionCode: compCode ?? null,
     formation: formationString(xi),
-    starters: xi.map(({ player: p, role }) => ({
-      id: isEspnComp ? 0 : p.id,
-      ...(isEspnComp ? { espnAthleteId: p.id } : {}),
-      name: p.name,
-      position: broadPosition(role),
-      role,
-      nationality: p.nationality ?? "",
-      dateOfBirth: p.dateOfBirth ?? "",
-      shirtNumber: p.shirtNumber ?? null,
-      photo: photos[p.id] ?? null,
-      appearances: appearances.get(p.id) ?? 0,
-      goals: goalStats.get(p.id)?.goals ?? 0,
-      assists: goalStats.get(p.id)?.assists ?? 0,
-    })),
+    starters: resolvedStarters,
     bench: [
-      ...bench.map(mapBenchPlayer),
+      ...resolvedBench,
       // Supplemented players: from Wikipedia or TM, appear in squad view only.
       ...resolvedSupplementPlayers.map((p) => {
         const role = getRole(p.position) ?? "CM";
@@ -2832,6 +2845,34 @@ export async function getTmOnlyPlayerProfile(internalId: number, tmRef: PlayerSo
     career,
     totals,
     trophies: mergePlayerTrophies([], tmTrophies),
+  };
+}
+
+// Phase F Part A: assembles a profile for an ESPN-league roster player (MLS, Liga MX,
+// Scottish Premiership, Liga Argentina, J1 League, Süper Lig — leagues fd.org doesn't cover
+// at all). Richer than getTmOnlyPlayerProfile: the roster anchor already carries DOB/
+// nationality/position, stored on player_identity at resolve time, unlike the TM-only case.
+// Career is current-season-only and empty for now — no multi-season ESPN scrape exists in
+// this codebase, and populating even the current season needs getTopScorers'/
+// getEspnAssistLeaders' id-stripping changed too (they feed the separate stat-leaders
+// sidebar, a wider-blast-radius change deliberately left as its own follow-on, not bundled
+// into this pass per the plan).
+export async function getEspnOnlyPlayerProfile(internalId: number, espnRef: PlayerSourceRef) {
+  const identity = await getIdentity(internalId);
+  const name = identity?.display_name ?? espnRef.external_name ?? "Unknown";
+
+  return {
+    id: internalId,
+    name,
+    photo: null,
+    nationality: identity?.nationality ?? "",
+    dateOfBirth: identity?.dob ?? "",
+    position: identity?.position ?? "",
+    competition: "",
+    currentSeason: { appearances: 0, goals: 0, assists: 0, minutesPlayed: 0 },
+    career: [] as Array<{ season: string; team: string; competition: string; appearances: number; goals: number; assists: number }>,
+    totals: { appearances: 0, goals: 0, assists: 0 },
+    trophies: [] as Trophy[],
   };
 }
 
