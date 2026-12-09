@@ -2666,6 +2666,29 @@ const COMP_DISPLAY: Record<string, string> = {
   WC:  "World Cup",
 };
 
+const DOMESTIC_LEAGUE_CODES = ["PL", "PD", "BL1", "SA", "FL1", "DED", "BSA", "PPL", "ELC"] as const;
+// Reverse of COMP_DISPLAY for just the domestic leagues, through normalizeComp so it matches
+// regardless of which source's spelling variant produced the cached row ("LaLiga" from
+// SofaScore, "La Liga" from fd.org's own COMP_DISPLAY both normalize to the same "laliga" key).
+const DOMESTIC_COMP_BY_NORM: Record<string, string> = Object.fromEntries(
+  DOMESTIC_LEAGUE_CODES.map((code) => [normalizeComp(COMP_DISPLAY[code]), code])
+);
+
+// Falls back to the player's own most recent cached domestic-league row when the live fd.org
+// signal is unavailable or unusable — specifically, during an international window, fd.org's
+// /persons endpoint reports the player's national team as currentTeam (which has no club
+// league in runningCompetitions at all), silencing the normal self-correction mechanism at
+// exactly the moment a wrong stored competition tag most needs to recover. A stale row's
+// *stats* don't matter here — only that its *competition name* still correctly identifies
+// which domestic league it's for, which remains true even when the numbers in it are outdated.
+function inferDomesticCompFromCache(cachedStats: WikiCareerRow[] | null): string | undefined {
+  if (!cachedStats) return undefined;
+  const domesticRows = cachedStats
+    .filter((r) => DOMESTIC_COMP_BY_NORM[normalizeComp(r.league ?? "")])
+    .sort((a, b) => b.season.localeCompare(a.season));
+  return domesticRows[0] ? DOMESTIC_COMP_BY_NORM[normalizeComp(domesticRows[0].league)] : undefined;
+}
+
 interface ScorerEntry {
   goals: number;
   assists: number;
@@ -2937,7 +2960,12 @@ export async function getPlayer(playerId: string, competitionCode = "PL") {
   const teamLeagueCode = currentTeamIsReliable
     ? (personData.currentTeam?.runningCompetitions as any[] | undefined)?.find((c: any) => c.type === "LEAGUE")?.code
     : undefined;
-  const resolvedCompetitionCode = teamLeagueCode ?? competitionCode;
+  // Second fallback, for exactly when the live signal above is unavailable (international
+  // window): infer from the player's own cached career history instead of blindly trusting
+  // the caller-supplied value, which is what let a wrong tag self-perpetuate indefinitely —
+  // see inferDomesticCompFromCache's own comment for why this is safe even when that row's
+  // stats are stale.
+  const resolvedCompetitionCode = teamLeagueCode ?? inferDomesticCompFromCache(cachedStats) ?? competitionCode;
   const probeComps = [...new Set([resolvedCompetitionCode, "CL", "EL"])];
 
   // Current season string e.g. "2025/26"
