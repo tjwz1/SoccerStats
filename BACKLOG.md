@@ -6,6 +6,18 @@ Planned improvements that are not urgent now but should be addressed before/at s
 
 ## Bugs
 
+### Player profile stats go stale for the current domestic league — FIXED (2026-12-09)
+
+**Symptom:** a player's profile page "This Season" stats and the current-season row in the season-by-season table could show stale/wrong numbers for their domestic league, even though the squad card (a different, live code path) showed correct ones. Reported for Lamine Yamal — his profile showed a La Liga 2026/27 row of 5 apps/6G/0A when he'd actually played 15/12/11 — but confirmed to be a general bug, not specific to him.
+
+**Root cause:** once a player's `player_profiles` row ever gets tagged with the wrong competition (e.g. a stray `"PL"` default from a navigation path with no real competition context), every future refresh re-uses that stored value (`routes/players.ts`'s `scheduleBgRefresh` prefers `stored.competition` over the current request's). `getPlayer()` already had a self-correction mechanism for exactly this case — cross-checking the player's `currentTeam.runningCompetitions` for a `LEAGUE` entry — but it's gated on `currentTeamIsReliable`, which is (correctly, by its own design) false whenever `currentTeam.name` equals the player's nationality. During an international window, fd.org's `/persons` endpoint reports exactly that: `currentTeam` becomes the national team, with an empty `runningCompetitions`. So the one correction mechanism that existed was fully disabled at precisely the moment a wrong stored tag most needed to recover, letting it re-entrench indefinitely. Confirmed live: fd.org reported Yamal's `currentTeam` as `"Spain"` at the time of investigation.
+
+**Fix:** `inferDomesticCompFromCache()` (`footballApi.ts`) — a second fallback that infers the domestic league from the player's own cached career history (already-fetched `cachedStats`, no new network calls or schema changes) when the live signal is unavailable. A stale row's *stats* don't matter for this — its *competition name* still correctly identifies the league even when the numbers in it are outdated, which is exactly what breaks the self-perpetuation cycle. The live signal still wins whenever it's available; this only engages in cases that previously fell through to blindly trusting the caller-supplied value.
+
+**Verified:** reproduced then resolved the exact bug directly (`getPlayer("202283","PL")`: competition `PL`→`PD`, La Liga row `5/6/0`→`15/12/11`, "This Season" `9/9/4`→`19/15/15`); confirmed again end-to-end through the real HTTP route after clearing every cache layer (`player_profiles`, the legacy `player_response:<id>` `api_cache` migration blob, and a server restart to clear in-memory state) and triggering a genuine first-visit background refresh — same correct result. **Self-heals every existing affected profile on its next normal refresh cycle — no backfill or migration needed.**
+
+---
+
 ### CLI (Copa Libertadores) and EC (Euro) standings return HTTP 500 (found 2026-11-08, root cause still not fixed; CLI stopped reproducing 2026-11-29)
 
 **Symptom:** the daily GitHub Actions smoke test failed daily from 2026-11-05 through 2026-11-28 on the same two checks — `GET /api/competitions/CLI/standings` and `GET /api/competitions/EC/standings` both returning HTTP 500. Confirmed directly against production: `apiFetch` gets a genuine `404 Not Found` from football-data.org itself for the "current season" query on both competitions (no active season pointer), and that upstream 404 propagates up as a 500 instead of being handled. **Pre-dates the Player Identity Layer Phase C cutover** (already failing on 2026-11-05, before that work started) — unrelated.
