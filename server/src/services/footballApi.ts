@@ -5,6 +5,7 @@ import { MOCK_COMPETITIONS, MOCK_TEAMS, MOCK_LINEUP, MOCK_PLAYER_STATS } from ".
 import { fetchPhotos, teamKeyword } from "./theSportsDb";
 import { fetchFplPhotos } from "./fplPhotos";
 import { fetchSofaScorePhotos } from "./sofaScorePhotos";
+import { fetchSofaScoreSquadStats, normSquadStatsName, type SquadStatLine } from "./sofaScoreSquadStats";
 import { getCached, getAnyCached, setCached, deleteCached, FOREVER_TTL_MS } from "../db/apiCache";
 import { getWikiStats, getWikiStatsBatch, setWikiStats, clearPlayerCareer, hasStaleAssistSignature, type WikiCareerRow } from "../db/wikiCareerCache";
 import { getWikiTrophies, setWikiTrophies, getTmCupChecked, setTmCupChecked } from "../db/wikiTrophyCache";
@@ -2367,25 +2368,36 @@ export async function getTeamLineup(teamId: string, competitionCode?: string) {
     return out;
   }
 
+  // SofaScore's top-players endpoint, name-keyed, used below to fill in appearances/goals/
+  // assists for players fd.org's scorers endpoint omits entirely (anyone with 0 goals this
+  // season) — ESPN leagues are out of scope for this fix, keep their existing behavior.
+  let ssSquadStats: Map<string, SquadStatLine>;
+
   if (compCode === "PL") {
-    // Fire all three photo sources + career totals concurrently; merge by priority FPL > SS > TSDB
-    const [fplPhotos, ssPhotos, tsdbPhotos, wikiAppMap] = await Promise.all([
+    // Fire all three photo sources + career totals + squad stats concurrently; merge photos
+    // by priority FPL > SS > TSDB
+    const [fplPhotos, ssPhotos, tsdbPhotos, wikiAppMap, squadStats] = await Promise.all([
       fetchFplPhotos(squadForPhotos),
       fetchSofaScorePhotos(squadForPhotos, data.name, teamId),
       fetchPhotos(squadForPhotos, data.name),
       fetchCareerAppTotals(squad),
+      isEspnComp ? Promise.resolve(new Map<string, SquadStatLine>()) : fetchSofaScoreSquadStats(data.name, teamId, compCode),
     ]);
     allSquadPhotos = mergePhotos(tsdbPhotos, ssPhotos, fplPhotos);
     careerApps = wikiAppMap;
+    ssSquadStats = squadStats;
   } else {
-    // Fire both photo sources + career totals concurrently; merge by priority SS > TSDB
-    const [ssPhotos, tsdbPhotos, wikiAppMap] = await Promise.all([
+    // Fire both photo sources + career totals + squad stats concurrently; merge photos by
+    // priority SS > TSDB
+    const [ssPhotos, tsdbPhotos, wikiAppMap, squadStats] = await Promise.all([
       fetchSofaScorePhotos(squadForPhotos, data.name, teamId),
       fetchPhotos(squadForPhotos, data.name),
       fetchCareerAppTotals(squad),
+      isEspnComp || !compCode ? Promise.resolve(new Map<string, SquadStatLine>()) : fetchSofaScoreSquadStats(data.name, teamId, compCode),
     ]);
     allSquadPhotos = mergePhotos(tsdbPhotos, ssPhotos);
     careerApps = wikiAppMap;
+    ssSquadStats = squadStats;
   }
 
   // Populate the photo cache for use by getMatchLineups()
@@ -2557,8 +2569,25 @@ export async function getTeamLineup(teamId: string, competitionCode?: string) {
     ).catch(() => 0);
   }
 
+  // fd.org's own per-id scorers data wins whenever present (a player who's scored —
+  // its appearances/goals/assists are already correct, confirmed live). Otherwise fall
+  // back to SofaScore's name-matched squad stats, which cover non-scorers fd.org's
+  // scorers endpoint omits entirely (see sofaScoreSquadStats.ts).
+  function resolvePlayerStats(p: any): SquadStatLine {
+    if (appearances.has(p.id)) {
+      return {
+        appearances: appearances.get(p.id)!,
+        goals: goalStats.get(p.id)?.goals ?? 0,
+        assists: goalStats.get(p.id)?.assists ?? 0,
+      };
+    }
+    const ssHit = ssSquadStats.get(normSquadStatsName(p.name)) ?? ssSquadStats.get(normSquadStatsName(p.shortName ?? ""));
+    return ssHit ?? { appearances: 0, goals: 0, assists: 0 };
+  }
+
   async function mapBenchPlayer(p: any) {
     const role = getRole(p.position) ?? "CM";
+    const stats = resolvePlayerStats(p);
     return {
       id: await resolveEspnId(p),
       ...(isEspnComp ? { espnAthleteId: p.id } : {}),
@@ -2569,9 +2598,9 @@ export async function getTeamLineup(teamId: string, competitionCode?: string) {
       dateOfBirth: p.dateOfBirth ?? "",
       shirtNumber: p.shirtNumber ?? null,
       photo: photos[p.id] ?? null,
-      appearances: appearances.get(p.id) ?? 0,
-      goals: goalStats.get(p.id)?.goals ?? 0,
-      assists: goalStats.get(p.id)?.assists ?? 0,
+      appearances: stats.appearances,
+      goals: stats.goals,
+      assists: stats.assists,
     };
   }
 
@@ -2590,20 +2619,23 @@ export async function getTeamLineup(teamId: string, competitionCode?: string) {
     })
   );
 
-  const resolvedStarters = await Promise.all(xi.map(async ({ player: p, role }) => ({
-    id: await resolveEspnId(p),
-    ...(isEspnComp ? { espnAthleteId: p.id } : {}),
-    name: p.name,
-    position: broadPosition(role),
-    role,
-    nationality: p.nationality ?? "",
-    dateOfBirth: p.dateOfBirth ?? "",
-    shirtNumber: p.shirtNumber ?? null,
-    photo: photos[p.id] ?? null,
-    appearances: appearances.get(p.id) ?? 0,
-    goals: goalStats.get(p.id)?.goals ?? 0,
-    assists: goalStats.get(p.id)?.assists ?? 0,
-  })));
+  const resolvedStarters = await Promise.all(xi.map(async ({ player: p, role }) => {
+    const stats = resolvePlayerStats(p);
+    return {
+      id: await resolveEspnId(p),
+      ...(isEspnComp ? { espnAthleteId: p.id } : {}),
+      name: p.name,
+      position: broadPosition(role),
+      role,
+      nationality: p.nationality ?? "",
+      dateOfBirth: p.dateOfBirth ?? "",
+      shirtNumber: p.shirtNumber ?? null,
+      photo: photos[p.id] ?? null,
+      appearances: stats.appearances,
+      goals: stats.goals,
+      assists: stats.assists,
+    };
+  }));
   const resolvedBench = await Promise.all(bench.map(mapBenchPlayer));
 
   return {
@@ -2648,7 +2680,7 @@ function getCareerSeasons(): number[] {
 }
 
 // Human-readable names for competition codes shown in the career panel
-const COMP_DISPLAY: Record<string, string> = {
+export const COMP_DISPLAY: Record<string, string> = {
   PL:  "Premier League",
   PD:  "La Liga",
   BL1: "Bundesliga",

@@ -29,6 +29,40 @@ const HEADERS = {
   "Origin": "https://www.sofascore.com",
 };
 
+// Resolve a football-data.org team name to its SofaScore numeric team id via
+// SofaScore's own search — shared by this file's photo lookup and
+// sofaScoreSquadStats.ts, instead of each keeping its own copy of this search+match logic.
+export async function resolveSsTeamId(teamName: string): Promise<number | null> {
+  if (isSsRecentlyBlocked(BLOCK_SKIP_WINDOW_MS)) return null;
+  try {
+    const searchRes = await fetch(
+      `${SS_SEARCH}${encodeURIComponent(teamName)}&page=0`,
+      { headers: HEADERS, signal: AbortSignal.timeout(5000) }
+    );
+    if (searchRes.status === 403 || searchRes.status === 429) {
+      recordSsBlocked();
+      return null;
+    }
+    if (!searchRes.ok) return null;
+
+    const searchData = (await searchRes.json()) as any;
+    const teams: any[] = (searchData.results ?? []).filter((r: any) => r.type === "team");
+
+    // Prefer the most popular (highest userCount) hit over a blind exact-name match.
+    // Confirmed live: searching "Arsenal FC" returns the real club as "Arsenal" (id 42,
+    // ~3.7M followers) ranked first, while two obscure unrelated clubs are literally named
+    // "Arsenal FC" (a few hundred followers each) and would otherwise win an exact-string
+    // match — popularity is the reliable disambiguator here, not name spelling.
+    const match = teams
+      .slice()
+      .sort((a, b) => (b.entity.userCount ?? 0) - (a.entity.userCount ?? 0))[0];
+
+    return match ? (match.entity.id as number) : null;
+  } catch {
+    return null;
+  }
+}
+
 function norm(s: string): string {
   return s
     .toLowerCase()
@@ -75,33 +109,12 @@ async function buildTeamPhotoMap(teamName: string, fdoTeamId: string): Promise<M
   }
 
   try {
-    // 1. Search SofaScore for the team
-    const searchRes = await fetch(
-      `${SS_SEARCH}${encodeURIComponent(teamName)}&page=0`,
-      { headers: HEADERS, signal: AbortSignal.timeout(5000) }
-    );
-    if (searchRes.status === 403 || searchRes.status === 429) {
-      recordSsBlocked();
-      return photoMap;
-    }
-    if (!searchRes.ok) return photoMap;
-
-    const searchData = (await searchRes.json()) as any;
-    const teams: any[] = (searchData.results ?? []).filter((r: any) => r.type === "team");
-
-    // Find best team match by exact name
-    const normTeam = norm(teamName);
-    const match =
-      teams.find((r) => norm(r.entity.name) === normTeam) ??
-      teams.find((r) => norm(r.entity.shortName ?? "") === normTeam) ??
-      teams[0]; // best-guess first result
-
-    if (!match) {
+    // 1. Resolve SofaScore's team id for this team
+    const ssTeamId = await resolveSsTeamId(teamName);
+    if (!ssTeamId) {
       cappedSet(teamPhotoCache, fdoTeamId, photoMap, TEAM_PHOTO_CACHE_MAX);
       return photoMap;
     }
-
-    const ssTeamId = match.entity.id as number;
 
     // 2. Fetch team's player list from SofaScore
     const playersRes = await fetch(`${SS_TEAM_PLAYERS}${ssTeamId}/players`, {
