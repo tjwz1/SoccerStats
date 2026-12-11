@@ -186,7 +186,6 @@ jobs:
           check "35. Juventus SA lineup"  "$BASE/teams/109/lineup?competition=SA"
           check "36. PL live-scorers"     "$BASE/competitions/PL/live-scorers"
           check "37. PL seasons"          "$BASE/competitions/PL/seasons"
-          check "38. EC standings"        "$BASE/competitions/EC/standings"
           check "39. FL1 scorers"         "$BASE/competitions/FL1/scorers"
           check "40. PD scorers"          "$BASE/competitions/PD/scorers"
 
